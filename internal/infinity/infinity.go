@@ -103,6 +103,12 @@ type Config struct {
 	// engine's defaults (M=16, ef_construction=200).
 	HNSWM              int
 	HNSWEfConstruction int
+	// DenseIndex is "hnsw" (default) or "spann" for a dense VECTOR column.
+	DenseIndex        string
+	SpannMaxPartition int
+	SpannCentroids    int
+	SpannMinRows      int
+	SpannNprobe       int
 	// TensorTopN / TextTopN are how many rows each branch contributes, and
 	// FusionTopN how many fused rows the engine keeps before rgrep re-ranks.
 	TensorTopN int
@@ -117,6 +123,8 @@ type Config struct {
 	// tens of thousands of centroids and turns one index pass into hours of
 	// k-means. See `indexSpecs`.
 	PlaidCentroids int
+	// PlaidColbertsar builds the vector index as ColBERT-SaR (centroid ids only).
+	PlaidColbertsar bool
 	// VecIndex is the multi-vector recall index: "plaid" (default) or "smve".
 	// SMVEWidth / SMVETopK are its projection width and per-side token budget.
 	VecIndex  string
@@ -438,13 +446,28 @@ func indexSpecs(cfg Config) []indexSpec {
 		// index type's whitelist (METRIC / M / EF_CONSTRUCTION), so the key is
 		// spelled the way a `CREATE INDEX ... WITH (...)` statement spells it.
 		params := map[string]string{"metric": metric}
-		if cfg.HNSWM > 0 {
-			params["m"] = strconv.Itoa(cfg.HNSWM)
+		if strings.EqualFold(cfg.DenseIndex, "spann") {
+			if cfg.SpannMinRows > 0 {
+				params["min_rows"] = strconv.Itoa(cfg.SpannMinRows)
+			} else {
+				params["min_rows"] = "1"
+			}
+			if cfg.SpannMaxPartition > 0 {
+				params["max_partition_size"] = strconv.Itoa(cfg.SpannMaxPartition)
+			}
+			if cfg.SpannCentroids > 0 {
+				params["num_centroids"] = strconv.Itoa(cfg.SpannCentroids)
+			}
+			vec = indexSpec{"idx_" + ColVectors, "SPANN", sdk.NewIndexInfo(ColVectors, sdk.IndexTypeCSPANN, params)}
+		} else {
+			if cfg.HNSWM > 0 {
+				params["m"] = strconv.Itoa(cfg.HNSWM)
+			}
+			if cfg.HNSWEfConstruction > 0 {
+				params["ef_construction"] = strconv.Itoa(cfg.HNSWEfConstruction)
+			}
+			vec = indexSpec{"idx_" + ColVectors, "HNSW", sdk.NewIndexInfo(ColVectors, sdk.IndexTypeHnsw, params)}
 		}
-		if cfg.HNSWEfConstruction > 0 {
-			params["ef_construction"] = strconv.Itoa(cfg.HNSWEfConstruction)
-		}
-		vec = indexSpec{"idx_" + ColVectors, "HNSW", sdk.NewIndexInfo(ColVectors, sdk.IndexTypeHnsw, params)}
 	} else if strings.EqualFold(cfg.VecIndex, "smve") {
 		// SMVE turns each token into a sparse top-k code over a random unit
 		// projection, sums the query's codes, averages the document's, and
@@ -472,6 +495,12 @@ func indexSpecs(cfg Config) []indexSpec {
 		var plaid map[string]string
 		if cfg.PlaidCentroids > 0 {
 			plaid = map[string]string{"n_centroids": strconv.Itoa(cfg.PlaidCentroids)}
+		}
+		if cfg.PlaidColbertsar {
+			if plaid == nil {
+				plaid = map[string]string{}
+			}
+			plaid["colbertsar_mode"] = "true"
 		}
 		vec = indexSpec{"idx_" + ColVectors, "PLAID", sdk.NewIndexInfo(ColVectors, sdk.IndexTypePLAID, plaid)}
 	}
@@ -595,13 +624,13 @@ func (b *Backend) Search(q Query) ([]Hit, error) {
 				Fusion(b.fusion(q), limit, b.fusionParams(q))
 		case hasDense && hasText:
 			tbl = b.tbl.
-				MatchDense(ColVectors, q.Vector, "float", b.cfg.Metric, b.cfg.TensorTopN, nil).
+				MatchDense(ColVectors, q.Vector, "float", b.cfg.Metric, b.cfg.TensorTopN, b.denseOptions(q.Options)).
 				MatchText(ColFTS, q.Text, b.cfg.TextTopN, nil).
 				Fusion(b.fusion(q), limit, b.fusionParams(q))
 		case hasMulti:
 			tbl = b.tbl.MatchTensor(ColVectors, q.Vectors, "float", b.cfg.TensorTopN, q.Options)
 		case hasDense:
-			tbl = b.tbl.MatchDense(ColVectors, q.Vector, "float", b.cfg.Metric, b.cfg.TensorTopN, nil)
+			tbl = b.tbl.MatchDense(ColVectors, q.Vector, "float", b.cfg.Metric, b.cfg.TensorTopN, b.denseOptions(q.Options))
 		default:
 			tbl = b.tbl.MatchText(ColFTS, q.Text, b.cfg.TextTopN, nil)
 		}
@@ -672,6 +701,22 @@ func (b *Backend) Close() error {
 		err = stopErr
 	}
 	return err
+}
+
+// denseOptions carries the dense-query knobs into the engine's MATCH DENSE.
+// Only SPANN reads `nprobe`; HNSW ignores it.
+func (b *Backend) denseOptions(extra map[string]string) map[string]string {
+	opts := map[string]string{}
+	if b.cfg.SpannNprobe > 0 {
+		opts["nprobe"] = strconv.Itoa(b.cfg.SpannNprobe)
+	}
+	for k, v := range extra {
+		opts[k] = v
+	}
+	if len(opts) == 0 {
+		return nil
+	}
+	return opts
 }
 
 func (b *Backend) fusion(q Query) string {

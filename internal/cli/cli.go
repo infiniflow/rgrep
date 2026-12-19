@@ -459,8 +459,12 @@ func cmdConfig(cfg *config.Config, args []string) int {
 		cfg.InfinityAddr, cfg.InfinityDB, cfg.InfinityTable, cfg.Fusion)
 	switch {
 	case cfg.Dense():
-		fmt.Printf("embedding      dense (hnsw %s, M %d, ef_construction %d), dim %d\n",
-			cfg.DenseMetric, cfg.HNSWM, cfg.HNSWEfConstruction, cfg.DenseDim)
+		idx := cfg.DenseIndex
+		if idx == "" {
+			idx = "hnsw"
+		}
+		fmt.Printf("embedding      dense (%s %s, M %d, ef_construction %d), dim %d\n",
+			idx, cfg.DenseMetric, cfg.HNSWM, cfg.HNSWEfConstruction, cfg.DenseDim)
 		fmt.Printf("dense model    %s (pooling %s, max_len %d)\n",
 			cfg.DenseModelPath, cfg.DensePooling, cfg.DenseMaxLen)
 	default:

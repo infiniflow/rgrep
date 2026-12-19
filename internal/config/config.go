@@ -66,6 +66,15 @@ type Config struct {
 	// defaults, 16 / 200).
 	HNSWM              int `json:"hnsw_m"`
 	HNSWEfConstruction int `json:"hnsw_ef_construction"`
+	// DenseIndex selects the single-vector index: "hnsw" (default) or
+	// "spann". SPANN keeps the tree and codes in mmap'd chunks instead of a
+	// resident graph, which is the low-memory alternative for a large dense
+	// corpus. The remaining DenseSpann* values are 0 = engine defaults.
+	DenseIndex             string `json:"dense_index"`
+	DenseSpannMaxPartition int    `json:"dense_spann_max_partition_size"`
+	DenseSpannCentroids    int    `json:"dense_spann_num_centroids"`
+	DenseSpannMinRows      int    `json:"dense_spann_min_rows"`
+	DenseSpannNprobe       int    `json:"dense_spann_nprobe"`
 
 	// InfinityMode is "embedded" (default) or "remote". Embedded runs the
 	// engine inside the daemon, on a unix socket in the data dir, so there is
@@ -109,6 +118,13 @@ type Config struct {
 	// `PlaidIndex::train` at 48 k units, at 4.3 GB RSS). 1024 keeps a full build
 	// in seconds; 0 restores the engine's own choice.
 	PlaidCentroids int `json:"plaid_centroids"`
+
+	// PlaidColbertsar builds the vector index as ColBERT-SaR: the centroid id of
+	// every token and nothing else. It is the PLAID structure without the
+	// residual codes, so the index is a sixteenth of a 4-bit PLAID index and a
+	// query never runs the exact pass - it answers from the centroid
+	// approximation. The knob exists to measure that trade on a real tree.
+	PlaidColbertsar bool `json:"plaid_colbertsar"`
 
 	// VecIndex picks the multi-vector recall index: "plaid" (default) keeps the
 	// IVF + residual-code index, "smve" builds the sparse-projection index
@@ -212,6 +228,7 @@ func defaults() *Config {
 		DenseMetric:        "cosine",
 		HNSWM:              16,
 		HNSWEfConstruction: 200,
+		DenseIndex:         "hnsw",
 		Dim:                48,
 		// DocLen is the per-unit token cap of the late-interaction encoding: a
 		// unit costs `min(tokens, DocLen-2) * Dim * 4` bytes **twice** - once in
